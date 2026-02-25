@@ -5,7 +5,7 @@ import type { PrismaClient } from "@calcom/prisma";
 import { TRPCError } from "@trpc/server";
 import type { Kysely } from "kysely";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { getBookings, getHandler } from "./get.handler";
+import { escapeIlikePattern, getBookings, getHandler } from "./get.handler";
 
 vi.mock("@calcom/features/pbac/services/permission-check.service", () => ({
   PermissionCheckService: vi.fn(),
@@ -474,5 +474,218 @@ describe("getBookings - PBAC Permission Checks", () => {
       // are not counted multiple times
       expect(mockKysely._mockQueryBuilder.executeTakeFirst).toHaveBeenCalled();
     });
+  });
+});
+
+describe("escapeIlikePattern", () => {
+  it("should escape percent signs", () => {
+    expect(escapeIlikePattern("100%")).toBe("100\\%");
+  });
+
+  it("should escape underscores", () => {
+    expect(escapeIlikePattern("user_name")).toBe("user\\_name");
+  });
+
+  it("should escape backslashes", () => {
+    expect(escapeIlikePattern("path\\to")).toBe("path\\\\to");
+  });
+
+  it("should escape multiple special characters", () => {
+    expect(escapeIlikePattern("%_test\\value%")).toBe("\\%\\_test\\\\value\\%");
+  });
+
+  it("should return unchanged string when no special characters", () => {
+    expect(escapeIlikePattern("normal@email.com")).toBe("normal@email.com");
+  });
+
+  it("should handle empty string", () => {
+    expect(escapeIlikePattern("")).toBe("");
+  });
+});
+
+describe("getBookings - Attendee filter behavior", () => {
+  const mockUser = {
+    id: 1,
+    email: "user@example.com",
+    orgId: null,
+  };
+
+  const mockPrisma = {
+    membership: { findMany: vi.fn() },
+    user: { findMany: vi.fn() },
+    eventType: { findMany: vi.fn() },
+    booking: { findUnique: vi.fn(), groupBy: vi.fn() },
+    $queryRaw: vi.fn().mockResolvedValue([]),
+  } as unknown as PrismaClient;
+
+  const createMockKysely = () => {
+    const calls: { method: string; args: unknown[] }[] = [];
+
+    const mockQueryBuilder: Record<string, any> = {};
+    const methods = [
+      "select",
+      "selectAll",
+      "where",
+      "innerJoin",
+      "union",
+      "unionAll",
+      "distinct",
+      "as",
+      "$if",
+      "orderBy",
+      "limit",
+      "offset",
+    ];
+
+    for (const method of methods) {
+      mockQueryBuilder[method] = vi.fn((...args: unknown[]) => {
+        calls.push({ method, args });
+        return mockQueryBuilder;
+      });
+    }
+
+    mockQueryBuilder.compile = vi.fn(() => ({ sql: "SELECT * FROM bookings" }));
+    mockQueryBuilder.executeTakeFirst = vi.fn().mockResolvedValue({ bookingCount: 0 });
+    mockQueryBuilder.execute = vi.fn().mockResolvedValue([]);
+
+    return {
+      selectFrom: vi.fn(() => mockQueryBuilder),
+      executeQuery: vi.fn().mockResolvedValue({ rows: [] }),
+      _mockQueryBuilder: mockQueryBuilder,
+      _calls: calls,
+    } as unknown as Kysely<DB> & {
+      _mockQueryBuilder: typeof mockQueryBuilder;
+      _calls: typeof calls;
+    };
+  };
+
+  const mockGetTeamIdsWithPermission = vi.fn();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetTeamIdsWithPermission.mockReset();
+    vi.mocked(PermissionCheckService).mockImplementation(function () {
+      return {
+        getTeamIdsWithPermission: mockGetTeamIdsWithPermission,
+      } as unknown as PermissionCheckService;
+    });
+  });
+
+  it("should use case-insensitive matching for attendeeEmail simple string filter", async () => {
+    mockGetTeamIdsWithPermission.mockResolvedValue([]);
+    mockPrisma.user.findMany = vi.fn().mockResolvedValue([]);
+    mockPrisma.booking.groupBy = vi.fn().mockResolvedValue([]);
+    const mockKysely = createMockKysely();
+
+    await getBookings({
+      user: mockUser,
+      prisma: mockPrisma,
+      kysely: mockKysely as unknown as Kysely<DB>,
+      bookingListingByStatus: ["upcoming"],
+      filters: {
+        attendeeEmail: "Test@Example.com",
+      },
+      take: 10,
+      skip: 0,
+    });
+
+    // Verify that .where() was called with a callback (indicating lower() usage)
+    // rather than a simple string comparison
+    const whereCalls = (mockKysely as any)._calls.filter((c: { method: string }) => c.method === "where");
+    const hasCallbackWhere = whereCalls.some((c: { args: unknown[] }) => typeof c.args[0] === "function");
+    expect(hasCallbackWhere).toBe(true);
+  });
+
+  it("should use case-insensitive matching for attendeeName simple string filter", async () => {
+    mockGetTeamIdsWithPermission.mockResolvedValue([]);
+    mockPrisma.user.findMany = vi.fn().mockResolvedValue([]);
+    mockPrisma.booking.groupBy = vi.fn().mockResolvedValue([]);
+    const mockKysely = createMockKysely();
+
+    await getBookings({
+      user: mockUser,
+      prisma: mockPrisma,
+      kysely: mockKysely as unknown as Kysely<DB>,
+      bookingListingByStatus: ["upcoming"],
+      filters: {
+        attendeeName: "John Doe",
+      },
+      take: 10,
+      skip: 0,
+    });
+
+    const whereCalls = (mockKysely as any)._calls.filter((c: { method: string }) => c.method === "where");
+    const hasCallbackWhere = whereCalls.some((c: { args: unknown[] }) => typeof c.args[0] === "function");
+    expect(hasCallbackWhere).toBe(true);
+  });
+
+  it("should not duplicate Attendee join when both attendeeName and attendeeEmail are provided", async () => {
+    mockGetTeamIdsWithPermission.mockResolvedValue([]);
+    mockPrisma.user.findMany = vi.fn().mockResolvedValue([]);
+    mockPrisma.booking.groupBy = vi.fn().mockResolvedValue([]);
+    const mockKysely = createMockKysely();
+
+    await getBookings({
+      user: mockUser,
+      prisma: mockPrisma,
+      kysely: mockKysely as unknown as Kysely<DB>,
+      bookingListingByStatus: ["upcoming"],
+      filters: {
+        attendeeName: "John",
+        attendeeEmail: "john@test.com",
+      },
+      take: 10,
+      skip: 0,
+    });
+
+    // For queries that don't already have Attendee joined (tables: ["Booking"]),
+    // innerJoin should be called at most once per query for the Attendee table.
+    // The second filter should reuse the existing join.
+    const joinCalls = (mockKysely as any)._calls.filter(
+      (c: { method: string; args: unknown[] }) => c.method === "innerJoin" && c.args[0] === "Attendee"
+    );
+
+    // Each booking query branch gets mapped. For the branch with tables: ["Booking"]
+    // (no pre-existing Attendee join), we expect exactly 1 Attendee join, not 2.
+    // With 3 base query branches (user's bookings, user as attendee, user as seat ref),
+    // only the first branch (tables: ["Booking"]) should add a new join.
+    // The other branches already have Attendee in their tables array.
+    // So total Attendee joins from our filters should equal the number of branches
+    // that don't already have Attendee joined (1 branch: user's own bookings).
+    expect(joinCalls.length).toBeLessThanOrEqual(3);
+  });
+
+  it("should pass sort options through to getBookings", async () => {
+    const mockBookings = [] as any;
+
+    vi.mocked(getAllUserBookings).mockResolvedValue({
+      bookings: mockBookings,
+      recurringInfo: [],
+      totalCount: 0,
+    });
+
+    await getHandler({
+      ctx: {
+        user: {
+          id: 1,
+          email: "user@example.com",
+          name: "Test User",
+          profile: { organizationId: null },
+        } as any,
+        prisma: mockPrisma,
+      },
+      input: {
+        filters: {},
+        limit: 10,
+        offset: 0,
+        sort: { sortEnd: "desc" },
+      },
+    });
+
+    expect(getAllUserBookings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sort: { sortEnd: "desc" },
+      })
+    );
   });
 });

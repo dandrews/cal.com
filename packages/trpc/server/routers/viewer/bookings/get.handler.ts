@@ -350,41 +350,60 @@ export async function getBookings({
       fullQuery = fullQuery.where("Booking.eventTypeId", "in", eventTypeIdsFromEventTypeIdsFilter);
     }
 
+    // Track whether the Attendee table is already joined to avoid duplicate joins
+    let isAttendeeJoined = tables.includes("Attendee");
+
     // 4. Filter by Attendee Name (if provided)
     if (filters?.attendeeName) {
       if (typeof filters.attendeeName === "string") {
-        // Simple string match (exact)
-        fullQuery = fullQuery
-          .innerJoin("Attendee", "Attendee.bookingId", "Booking.id")
-          .where("Attendee.name", "=", filters.attendeeName.trim());
+        const nameFilter = filters.attendeeName.trim().toLowerCase();
+        if (!isAttendeeJoined) {
+          fullQuery = fullQuery.innerJoin("Attendee", "Attendee.bookingId", "Booking.id");
+          isAttendeeJoined = true;
+        }
+        const typedQuery = fullQuery as SelectQueryBuilder<
+          DB,
+          "Booking" | "Attendee",
+          Pick<Booking, "id" | "createdAt" | "updatedAt" | "startTime" | "endTime">
+        >;
+        fullQuery = typedQuery.where((eb) => eb(eb.fn<string>("lower", ["Attendee.name"]), "=", nameFilter));
       } else if (isTextFilterValue(filters.attendeeName)) {
-        // TODO: write makeWhereClause equivalent for kysely
         fullQuery = addAdvancedAttendeeWhereClause(
           fullQuery,
           "name",
           filters.attendeeName.data.operator,
           filters.attendeeName.data.operand,
-          tables.includes("Attendee")
+          isAttendeeJoined
         );
+        isAttendeeJoined = true;
       }
     }
 
     // 5. Filter by Attendee Email (if provided)
     if (filters?.attendeeEmail) {
       if (typeof filters.attendeeEmail === "string") {
-        // Simple string match (exact)
-        fullQuery = fullQuery
-          .innerJoin("Attendee", "Attendee.bookingId", "Booking.id")
-          .where("Attendee.email", "=", filters.attendeeEmail.trim());
+        const emailFilter = filters.attendeeEmail.trim().toLowerCase();
+        if (!isAttendeeJoined) {
+          fullQuery = fullQuery.innerJoin("Attendee", "Attendee.bookingId", "Booking.id");
+          isAttendeeJoined = true;
+        }
+        const typedQuery = fullQuery as SelectQueryBuilder<
+          DB,
+          "Booking" | "Attendee",
+          Pick<Booking, "id" | "createdAt" | "updatedAt" | "startTime" | "endTime">
+        >;
+        fullQuery = typedQuery.where((eb) =>
+          eb(eb.fn<string>("lower", ["Attendee.email"]), "=", emailFilter)
+        );
       } else if (isTextFilterValue(filters.attendeeEmail)) {
-        // TODO: write makeWhereClause equivalent for kysely
         fullQuery = addAdvancedAttendeeWhereClause(
           fullQuery,
           "email",
           filters.attendeeEmail.data.operator,
           filters.attendeeEmail.data.operand,
-          tables.includes("Attendee")
+          isAttendeeJoined
         );
+        isAttendeeJoined = true;
       }
     }
 
@@ -1048,6 +1067,11 @@ function addStatusesQueryFilters(query: BookingsUnionQuery, statuses: InputBySta
   return query;
 }
 
+// Escape special SQL pattern characters to prevent pattern injection in ilike queries
+export function escapeIlikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, "\\$&");
+}
+
 function addAdvancedAttendeeWhereClause(
   query: BookingsUnionQuery,
   key: "name" | "email",
@@ -1071,33 +1095,36 @@ function addAdvancedAttendeeWhereClause(
     Pick<Booking, "id" | "createdAt" | "updatedAt" | "startTime" | "endTime">
   >;
 
+  const trimmedOperand = operand.trim();
+  const escapedOperand = escapeIlikePattern(trimmedOperand);
+
   switch (operator) {
     case "endsWith":
-      fullQuery = fullQuery.where(`Attendee.${key}`, "ilike", `%${operand}`);
+      fullQuery = fullQuery.where(`Attendee.${key}`, "ilike", `%${escapedOperand}`);
       break;
 
     case "startsWith":
-      fullQuery = fullQuery.where(`Attendee.${key}`, "ilike", `${operand}%`);
+      fullQuery = fullQuery.where(`Attendee.${key}`, "ilike", `${escapedOperand}%`);
       break;
 
     case "equals":
       fullQuery = fullQuery.where((eb) =>
-        eb(eb.fn<string>("lower", [`Attendee.${key}`]), "=", `${operand.toLowerCase()}`)
+        eb(eb.fn<string>("lower", [`Attendee.${key}`]), "=", trimmedOperand.toLowerCase())
       );
       break;
 
     case "notEquals":
       fullQuery = fullQuery.where((eb) =>
-        eb(eb.fn<string>("lower", [`Attendee.${key}`]), "!=", `${operand.toLowerCase()}`)
+        eb(eb.fn<string>("lower", [`Attendee.${key}`]), "!=", trimmedOperand.toLowerCase())
       );
       break;
 
     case "contains":
-      fullQuery = fullQuery.where(`Attendee.${key}`, "ilike", `%${operand}%`);
+      fullQuery = fullQuery.where(`Attendee.${key}`, "ilike", `%${escapedOperand}%`);
       break;
 
     case "notContains":
-      fullQuery = fullQuery.where(`Attendee.${key}`, "not ilike", `%${operand}%`);
+      fullQuery = fullQuery.where(`Attendee.${key}`, "not ilike", `%${escapedOperand}%`);
       break;
 
     case "isEmpty":

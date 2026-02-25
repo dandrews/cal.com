@@ -1,6 +1,5 @@
-import { z } from "zod";
-
 import { ZTextFilterValue } from "@calcom/features/data-table/lib/types";
+import { z } from "zod";
 
 // Note: offset has .default(0), so input type has it optional but output type has it required
 type BookingStatus = "upcoming" | "recurring" | "past" | "cancelled" | "unconfirmed";
@@ -24,6 +23,9 @@ type TGetInputSchemaFilters = {
 
 type TGetInputSchemaSort = {
   sortStart?: "asc" | "desc";
+  sortEnd?: "asc" | "desc";
+  sortCreated?: "asc" | "desc";
+  sortUpdated?: "asc" | "desc";
 };
 
 export type TGetInputRawSchema = {
@@ -68,6 +70,9 @@ export const ZGetInputSchema: z.ZodType<TGetInputSchema, z.ZodTypeDef, TGetInput
   sort: z
     .object({
       sortStart: z.enum(["asc", "desc"]).optional(),
+      sortEnd: z.enum(["asc", "desc"]).optional(),
+      sortCreated: z.enum(["asc", "desc"]).optional(),
+      sortUpdated: z.enum(["asc", "desc"]).optional(),
     })
     .optional(),
 });
