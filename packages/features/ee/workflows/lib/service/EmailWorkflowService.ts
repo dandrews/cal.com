@@ -196,7 +196,7 @@ export class EmailWorkflowService {
         if (evt) {
           const attendees = emailAttendeeSendToOverride
             ? [emailAttendeeSendToOverride]
-            : evt.attendees?.map((attendee) => attendee.email);
+            : evt.attendees?.map((attendee) => attendee.email) ?? [];
 
           const limitGuestsDate = new Date("2025-01-13");
 
